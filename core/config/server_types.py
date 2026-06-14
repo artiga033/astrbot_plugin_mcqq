@@ -58,6 +58,7 @@ class Forge:
         self.chat: str = "ServerChatEvent"
         self.join: str = "PlayerLoggedInEvent"
         self.quit: str = "PlayerLoggedOutEvent"
+        self.death: str = "PlayerDeathEvent"
 
         self.player: Dict[str, str] = {
             "nickname": "nickname",
@@ -124,7 +125,7 @@ class QueqiaoV2:
         self.quit: str = "PlayerQuitEvent"
         self.death: str = "PlayerDeathEvent"
         self.player_command: str = "PlayerCommandEvent"
-        self.achievent: str = "PlayerAchievementEvent"
+        self.achievement: str = "PlayerAchievementEvent"
         
         self.player: Dict[str, str] = {
             "nickname": "nickname",

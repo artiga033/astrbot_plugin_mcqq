@@ -80,6 +80,82 @@ class MessageHandler:
             "mcdr": McdrServer()
         }
         return server_classes.get(server_type, Vanilla())
+
+    @staticmethod
+    def _event_matches(
+        event_name: str,
+        data: Dict[str, Any],
+        sub_type: str,
+        configured_event_name: str,
+    ) -> bool:
+        """兼容 QueQiao V2 的 sub_type 与旧协议的 event_name。"""
+        candidates = {
+            event_name,
+            data.get("sub_type", ""),
+            data.get("event_name", ""),
+        }
+        return sub_type in candidates or (
+            bool(configured_event_name)
+            and configured_event_name in candidates
+        )
+
+    @staticmethod
+    def _extract_text(value: Any) -> str:
+        if isinstance(value, str):
+            return value
+        if not isinstance(value, dict):
+            return ""
+
+        text = value.get("text")
+        if isinstance(text, str) and text:
+            return text
+
+        for key in ("translation", "title"):
+            nested_text = MessageHandler._extract_text(value.get(key))
+            if nested_text:
+                return nested_text
+        return ""
+
+    @staticmethod
+    def get_player_name(data: Dict[str, Any]) -> str:
+        player_data = data.get("player", {})
+        if not isinstance(player_data, dict):
+            return "未知玩家"
+        return (
+            player_data.get("nickname")
+            or player_data.get("display_name")
+            or player_data.get("name")
+            or "未知玩家"
+        )
+
+    def get_death_message(self, data: Dict[str, Any]) -> str:
+        player_name = self.get_player_name(data)
+        return (
+            self._extract_text(data.get("death"))
+            or self._extract_text(data.get("death_message"))
+            or self._extract_text(data.get("message"))
+            or f"{player_name} 死了"
+        )
+
+    def get_achievement_message(self, data: Dict[str, Any]) -> str:
+        player_name = self.get_player_name(data)
+        achievement = data.get("achievement", {})
+        if not isinstance(achievement, dict):
+            achievement = {}
+
+        translation = self._extract_text(achievement.get("translation"))
+        if translation:
+            return translation
+
+        display = achievement.get("display", {})
+        title = (
+            self._extract_text(display.get("title"))
+            if isinstance(display, dict)
+            else ""
+        )
+        if title:
+            return f"{player_name} 达成了成就 [{title}]"
+        return f"{player_name} 达成了一项成就"
     
     async def handle_chat_message(self, 
                                 data: Dict[str, Any], 
@@ -106,8 +182,7 @@ class MessageHandler:
         Returns:
             bool: 是否处理了消息
         """
-        player_data = data.get("player", {})
-        player_name = player_data.get("nickname", player_data.get("display_name", "未知玩家"))
+        player_name = self.get_player_name(data)
         message_text = data.get("message", "")
 
         # 优先执行插件内注册的命令，未命中再交由 AstrBot 处理
@@ -246,11 +321,10 @@ class MessageHandler:
         Returns:
             bool: 是否处理了消息
         """
-        if not self.enable_join_quit or not event_name:
+        if not self.enable_join_quit:
             return False
-            
-        player_data = data.get("player", {})
-        player_name = player_data.get("nickname", player_data.get("display_name", "未知玩家"))
+
+        player_name = self.get_player_name(data)
 
         # 过滤假人
         if self.bot_filter.is_bot_player(player_name):
@@ -258,9 +332,9 @@ class MessageHandler:
             return False
 
         # 构造进入/退出消息
-        if event_name == "player_join":
+        if self._event_matches(event_name, data, "player_join", server_class.join):
             message = f"{self.qq_message_prefix} 🟢 {player_name} 加入了游戏"
-        elif event_name == "player_quit":
+        elif self._event_matches(event_name, data, "player_quit", server_class.quit):
             message = f"{self.qq_message_prefix} 🔴 {player_name} 离开了游戏"
         else:
             return False
@@ -291,12 +365,17 @@ class MessageHandler:
         Returns:
             bool: 是否处理了消息
         """
-        if event_name != "player_death":
+        configured_event_name = getattr(server_class, "death", "")
+        if not self._event_matches(
+            event_name,
+            data,
+            "player_death",
+            configured_event_name,
+        ):
             return False
-            
-        player_data = data.get("player", {})
-        player_name = player_data.get("nickname", player_data.get("display_name", "未知玩家"))
-        death_message = data.get("death_message", f"{player_name} 死了")
+
+        player_name = self.get_player_name(data)
+        death_message = self.get_death_message(data)
 
         # 过滤假人
         if self.bot_filter.is_bot_player(player_name):
@@ -310,5 +389,37 @@ class MessageHandler:
         if bound_groups:
             await send_to_groups_callback(bound_groups, message)
             logger.info(f"玩家 {player_name} 死亡消息已发送到QQ群")
+
+        return True
+
+    async def handle_player_achievement(
+            self,
+            data: Dict[str, Any],
+            event_name: str,
+            server_class,
+            bound_groups: List[str],
+            send_to_groups_callback: Callable[[List[str], str], Awaitable[None]],
+    ) -> bool:
+        """处理玩家成就消息。"""
+        configured_event_name = getattr(server_class, "achievement", "")
+        if not self._event_matches(
+            event_name,
+            data,
+            "player_achievement",
+            configured_event_name,
+        ):
+            return False
+
+        player_name = self.get_player_name(data)
+        if self.bot_filter.is_bot_player(player_name):
+            logger.debug(f"过滤假人 {player_name} 的成就消息")
+            return False
+
+        achievement_message = self.get_achievement_message(data)
+        message = f"{self.qq_message_prefix} 🏆 {achievement_message}"
+
+        if bound_groups:
+            await send_to_groups_callback(bound_groups, message)
+            logger.info(f"玩家 {player_name} 成就消息已发送到QQ群")
 
         return True

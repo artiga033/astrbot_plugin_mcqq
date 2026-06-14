@@ -1,20 +1,12 @@
 import asyncio
 import json
-import os
-import uuid
-from typing import Dict, List, Any, Awaitable, Optional
-from pathlib import Path
-import subprocess
-import psutil
+from typing import Dict, List, Any, Awaitable
 
-from astrbot.api.platform import Platform, AstrBotMessage, MessageMember, PlatformMetadata, MessageType
+from astrbot.api.platform import PlatformMetadata
 from astrbot.api.event import MessageChain
-from astrbot.api.message_components import Plain, Image
-from astrbot.core.platform.astr_message_event import MessageSesion
 from astrbot.core.platform.register import register_platform_adapter
 from astrbot.core.star.star_tools import StarTools
 from astrbot import logger
-from astrbot.core.message.message_event_result import MessageChain
 from astrbot.core.platform.register import platform_cls_map, platform_registry
 
 from .base_adapter import BaseMinecraftAdapter
@@ -314,7 +306,7 @@ class MinecraftPlatformAdapter(BaseMinecraftAdapter):
                 server_class = self.message_handler.get_server_class(server_type)
 
             # 获取关联的群聊列表
-            bound_groups = self.binding_manager.get_bound_groups(server_name)
+            bound_groups = self._get_bound_groups(server_name)
             
             # 使用映射表简化事件处理
             event_handlers = {
@@ -326,6 +318,10 @@ class MinecraftPlatformAdapter(BaseMinecraftAdapter):
             # 添加死亡事件处理（如果服务器类型支持）
             if hasattr(server_class, 'death'):
                 event_handlers[server_class.death] = self._handle_death_event
+
+            # 添加成就事件处理（如果服务器类型支持）
+            if hasattr(server_class, 'achievement'):
+                event_handlers[server_class.achievement] = self._handle_achievement_event
             
             # 查找并执行对应的处理器
             handler = event_handlers.get(event_name)
@@ -402,7 +398,7 @@ class MinecraftPlatformAdapter(BaseMinecraftAdapter):
         # 原有的处理逻辑
         await self.message_handler.handle_player_join_quit(
             data=data,
-            event_name=server_class.join,
+            event_name=data.get("sub_type") or data.get("event_name", ""),
             server_class=server_class,
             bound_groups=bound_groups,
             send_to_groups_callback=self.send_to_bound_groups
@@ -432,7 +428,7 @@ class MinecraftPlatformAdapter(BaseMinecraftAdapter):
         # 原有的处理逻辑
         await self.message_handler.handle_player_join_quit(
             data=data,
-            event_name=server_class.quit,
+            event_name=data.get("sub_type") or data.get("event_name", ""),
             server_class=server_class,
             bound_groups=bound_groups,
             send_to_groups_callback=self.send_to_bound_groups
@@ -440,19 +436,59 @@ class MinecraftPlatformAdapter(BaseMinecraftAdapter):
 
     async def _handle_death_event(self, data, server_class, bound_groups):
         """处理玩家死亡事件"""
-        death_message = data.get("message", "")
-        # 路由死亡消息到其他适配器
-        if self.router and death_message:
+        death_message = self.message_handler.get_death_message(data)
+        player_name = self.message_handler.get_player_name(data)
+
+        # 路由死亡消息到其他Minecraft适配器（排除假人）
+        if (
+            self.router
+            and death_message
+            and not self.bot_filter.is_bot_player(player_name)
+        ):
             await self.router.route_player_death(self.adapter_id, death_message)
-            
-        # 原有的处理逻辑
+
         await self.message_handler.handle_player_death(
             data=data,
-            event_name=server_class.death,
+            event_name=data.get("sub_type") or data.get("event_name", ""),
             server_class=server_class,
             bound_groups=bound_groups,
             send_to_groups_callback=self.send_to_bound_groups
         )
+
+    async def _handle_achievement_event(self, data, server_class, bound_groups):
+        """处理玩家成就事件"""
+        achievement_message = self.message_handler.get_achievement_message(data)
+        player_name = self.message_handler.get_player_name(data)
+
+        # 路由成就消息到其他Minecraft适配器（排除假人）
+        if (
+            self.router
+            and achievement_message
+            and not self.bot_filter.is_bot_player(player_name)
+        ):
+            await self.router.route_player_achievement(
+                self.adapter_id,
+                achievement_message,
+            )
+
+        await self.message_handler.handle_player_achievement(
+            data=data,
+            event_name=data.get("sub_type") or data.get("event_name", ""),
+            server_class=server_class,
+            bound_groups=bound_groups,
+            send_to_groups_callback=self.send_to_bound_groups
+        )
+
+    def _get_bound_groups(self, reported_server_name: str) -> List[str]:
+        """按协议上报名称查找绑定，并兼容适配器配置名。"""
+        groups = []
+        for server_name in (reported_server_name, self._server_name):
+            if not server_name:
+                continue
+            for group_id in self.binding_manager.get_bound_groups(server_name):
+                if group_id not in groups:
+                    groups.append(group_id)
+        return groups
 
     async def send_to_bound_groups(self, group_ids: List[str], message: str):
         """发送消息到绑定的QQ群"""

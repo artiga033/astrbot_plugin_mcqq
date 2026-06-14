@@ -88,6 +88,16 @@ class AdapterRouter:
             lambda server_name, msg: f"[{server_name}] {msg}",
             death_message
         )
+
+    async def route_player_achievement(self, source_adapter_id: str, achievement_message: str):
+        """转发玩家成就消息到所有其他适配器"""
+        logger.debug(f"路由玩家成就: 来源={source_adapter_id}, 消息={achievement_message}")
+
+        await self._route_message(
+            source_adapter_id,
+            lambda server_name, msg: f"[{server_name}] {msg}",
+            achievement_message
+        )
         
     async def _broadcast_to_others(self, source_adapter_id: str, message: str, sender: str = None):
         """向除源适配器外的所有适配器广播消息"""
@@ -151,4 +161,4 @@ class AdapterRouter:
                         await result
                 except Exception as e:
                     logger.error(f"关闭适配器 {getattr(adapter, 'adapter_id', str(adapter))} 时出错: {e}")
-        logger.info("所有适配器已关闭") 
+        logger.info("所有适配器已关闭")
